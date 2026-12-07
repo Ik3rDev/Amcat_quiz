@@ -1,0 +1,12 @@
+{
+  "name": "amcat-quiz-feedback",
+  "main": "feedback.mjs",
+  "compatibility_date": "2026-12-01",
+  "ratelimits": [
+    {
+      "name": "AI_RATE_LIMITER",
+      "namespace_id": "1001",
+      "simple": { "limit": 30, "period": 60 }
+    }
+  ]
+}

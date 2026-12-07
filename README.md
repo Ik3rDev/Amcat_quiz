@@ -1,13 +1,31 @@
 # AMCAT Practice Quiz
 
-Sitio estático para practicar inglés en la academia. Incluye un quiz de gramática, vocabulario y lectura, más un módulo de listening y speaking.
+Ten numbered English quizzes for B1 to B2+ learners. Every quiz includes grammar, vocabulary, reading, listening, and a repeat task. Strict mode is always active. Students can screenshot or print the result card for their group.
 
-## Publicar con GitHub Pages
+## Publish the website
 
-1. Sube `index.html` y `speaking-listening.html` a la raíz de la rama principal de [Ik3rDev/Amcat_quiz](https://github.com/Ik3rDev/Amcat_quiz).
-2. En el repositorio, abre **Settings → Pages**.
-3. En **Build and deployment**, selecciona **Deploy from a branch**.
-4. Selecciona la rama principal (`main`, si ese es su nombre) y la carpeta **/(root)**. Guarda los cambios.
-5. Cuando termine la publicación, abre `https://ik3rdev.github.io/Amcat_quiz/`.
+Publish these files to the root of the `main` branch in [Ik3rDev/Amcat_quiz](https://github.com/Ik3rDev/Amcat_quiz): `index.html`, `styles.css`, `quiz-data.js`, `app.js`, `config.js`, and `speaking-listening.html`. Keep GitHub Pages set to **Deploy from a branch → main → /(root)**. The site address stays `https://ik3rdev.github.io/Amcat_quiz/`.
 
-No requiere instalación ni servidor. Las respuestas y resultados se guardan en el navegador de cada estudiante mediante `localStorage`; no se comparten entre dispositivos. Speaking pide permiso para usar el micrófono. Las grabaciones se pueden descargar durante el intento, pero no se guardan en el sitio.
+The quizzes work without the AI service. Scores and attempts are saved in each student's browser using `localStorage`. Recording requires microphone permission and HTTPS. Recordings stay in memory until the page closes; they are sent for analysis only when the student requests AI feedback.
+
+## Enable optional AI feedback
+
+GitHub Pages cannot keep an API key secret, so the `worker/` directory contains a separate Cloudflare Worker. You need a Cloudflare account and an OpenAI API account with API access.
+
+From the project folder, run:
+
+```powershell
+Set-Location .\worker
+npx wrangler login
+npx wrangler deploy
+npx wrangler secret put OPENAI_API_KEY
+npx wrangler secret put CLASS_ACCESS_CODE
+```
+
+Wrangler will prompt for each secret value. **Never put either secret in a file committed to GitHub.** Use a unique class access code and share it privately with students. Set an API spending limit in your OpenAI account before inviting the group.
+
+Copy the Worker URL returned by `npx wrangler deploy` into `config.js` as `window.AMCAT_AI_ENDPOINT`. Commit and push `config.js` to `main` again. The result screen will then offer an optional **Get AI feedback** button. The Worker transcribes a submitted repeat recording and generates feedback for the whole quiz. It does not change the objective score or claim to measure pronunciation from a transcript.
+
+## Local checks
+
+Run `node --test tests/site.test.mjs`. No package installation is needed for the test suite with Node.js 20 or later.
