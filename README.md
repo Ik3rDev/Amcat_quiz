@@ -1,6 +1,6 @@
-# AMCAT Practice Quiz
+# AMCAT Simulator
 
-Ten numbered English quizzes for B1 to B2+ learners. Every quiz includes grammar, vocabulary, reading, listening, and a repeat task. Strict mode is always active. Students can screenshot or print the result card for their group.
+Ten numbered English quizzes for B1 to B2+ learners. Every quiz includes grammar, vocabulary, reading, listening, and a repeat task. Strict mode is always active, and backward navigation is disabled. Students can screenshot or print the result card for their group. See [DESIGN_SPEC.md](DESIGN_SPEC.md) for the UI and interaction design.
 
 ## Publish the website
 

@@ -38,6 +38,8 @@ test('the page renders ten quiz choices and always applies strict mode', async (
       this.value = '';
       this.textContent = '';
       this.hidden = false;
+      this.attributes = {};
+      this.parentElement = { classList: { toggle() {} } };
       this.classList = {
         toggle: (name, force) => { if (name === 'hidden') this.hidden = !!force; },
         add: name => { if (name === 'hidden') this.hidden = true; },
@@ -48,11 +50,14 @@ test('the page renders ten quiz choices and always applies strict mode', async (
     replaceChildren(...children) { this.children = children; }
     addEventListener(name, listener) { this.listeners[name] = listener; }
     removeAttribute() {}
+    setAttribute(name, value) { this.attributes[name] = String(value); }
+    getAttribute(name) { return this.attributes[name] ?? null; }
     focus() {}
   }
   const elements = new Map();
   const documentListeners = {};
   const document = {
+    body: new Element(),
     getElementById(id) { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); },
     createElement() { return new Element(); },
     createTextNode(text) { const node = new Element(); node.textContent = text; return node; },
@@ -73,6 +78,9 @@ test('the page renders ten quiz choices and always applies strict mode', async (
   document.getElementById('studentName').value = 'Student';
   await document.getElementById('quizGrid').children[0].listeners.click();
   assert.equal(document.getElementById('test').hidden, false);
+  assert.equal(document.getElementById('statusGrid').children.length, 7);
+  document.getElementById('flagButton').listeners.click();
+  assert.equal(document.getElementById('flagButton').getAttribute('aria-pressed'), 'true');
   let prevented = false;
   documentListeners.copy({ preventDefault() { prevented = true; } });
   assert.equal(prevented, true);
@@ -83,7 +91,7 @@ test('the page renders ten quiz choices and always applies strict mode', async (
   await document.getElementById('quizGrid').children[1].listeners.click();
   const secondQuiz = window.QUIZZES[1];
   for (const question of secondQuiz.questions) {
-    document.getElementById('options').children[question.answer].listeners.click();
+    document.getElementById('options').children[question.answer].children[0].listeners.change();
     document.getElementById('nextButton').listeners.click();
   }
   assert.equal(document.getElementById('repeatArea').hidden, false);
@@ -92,6 +100,9 @@ test('the page renders ten quiz choices and always applies strict mode', async (
   document.getElementById('nextButton').listeners.click();
   assert.equal(document.getElementById('resultScore').textContent, '6/6');
   assert.equal(document.getElementById('resultDetails').children[2].children[0].textContent, 'Done');
+  assert.equal(document.getElementById('timeBreakdown').children.length, 7);
+  assert.equal(document.getElementById('strengthChart').children.length, 5);
+  assert.equal(document.getElementById('percentileEstimate').textContent, 'N/A');
 });
 
 function makeForm(code = 'class-secret') {
