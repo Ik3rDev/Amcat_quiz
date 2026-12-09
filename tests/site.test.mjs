@@ -14,11 +14,16 @@ test('all ten quizzes have valid and progressively leveled content', () => {
   assert.equal(quizzes.at(-1).level, 'B2+');
   const prompts = new Set();
   for (const quiz of quizzes) {
-    assert.equal(quiz.questions.length, 6);
+    assert.equal(quiz.questions.length, 12);
+    assert.equal(quiz.questions.length + quiz.speaking.length, 16);
     assert.deepEqual(Array.from(new Set(quiz.questions.map(q => q.skill))).sort(), ['Grammar', 'Listening', 'Reading', 'Vocabulary']);
-    assert.equal(quiz.questions.filter(q => q.skill === 'Listening').length, 2);
+    assert.equal(quiz.questions.filter(q => q.skill === 'Listening').length, 6);
+    assert.equal(quiz.questions.filter(q => q.skill === 'Reading').length, 2);
+    assert.equal(quiz.questions.filter(q => q.skill === 'Vocabulary').length, 2);
     assert.ok(quiz.listening.length > 50);
+    assert.ok(quiz.listeningExtra.length > 50);
     assert.ok(quiz.repeat.length > 25);
+    assert.deepEqual(Array.from(quiz.speaking, task => task.type), ['Repeat', 'Read aloud', 'Short answer', 'Free speech']);
     for (const question of quiz.questions) {
       assert.equal(question.options.length, 4);
       assert.ok(Number.isInteger(question.answer) && question.answer >= 0 && question.answer < 4);
@@ -64,21 +69,31 @@ test('the page renders ten quiz choices and always applies strict mode', async (
     addEventListener(name, listener) { documentListeners[name] = listener; }
   };
   const data = new Map();
+  data.set('amcat-practice-ten-quizzes-v1', JSON.stringify({
+    attempts: [{ id: 1, quizId: 1, name: 'Previous student', answers: [1, 2, 0, 0, 1, 2], flags: Array(7).fill(false), timings: Array(7).fill(30000), repeatDone: true, score: 6, total: 6, reason: 'complete', finishedAt: Date.now(), ai: null }],
+    active: null
+  }));
   const localStorage = { setItem: (key, value) => data.set(key, value), getItem: key => data.get(key) ?? null, removeItem: key => data.delete(key) };
   class Recorder {
     constructor() { this.state = 'inactive'; this.mimeType = 'audio/webm'; }
     start() { this.state = 'recording'; }
     stop() { this.state = 'inactive'; this.ondataavailable?.({ data: new Blob(['voice'], { type: 'audio/webm' }) }); this.onstop?.(); }
   }
-  const window = { AMCAT_AI_ENDPOINT: '', speechSynthesis: { cancel() {}, getVoices: () => [], speak() {} }, MediaRecorder: Recorder, addEventListener() {}, print() {} };
-  const context = vm.createContext({ window, document, localStorage, navigator: { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) } }, MediaRecorder: Recorder, Blob, setInterval: () => 1, clearInterval() {}, setTimeout, clearTimeout, URL, Date, console });
+  let spokenText = '';
+  const window = { AMCAT_AI_ENDPOINT: '', speechSynthesis: { cancel() {}, getVoices: () => [], speak(utterance) { spokenText = utterance.text; } }, MediaRecorder: Recorder, addEventListener() {}, print() {} };
+  const context = vm.createContext({ window, document, localStorage, navigator: { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) } }, MediaRecorder: Recorder, SpeechSynthesisUtterance: class { constructor(text) { this.text = text; } }, Blob, setInterval: () => 1, clearInterval() {}, setTimeout, clearTimeout, URL, Date, console });
   vm.runInContext(readFileSync(new URL('../quiz-data.js', import.meta.url), 'utf8'), context);
   vm.runInContext(readFileSync(new URL('../app.js', import.meta.url), 'utf8'), context);
   assert.equal(document.getElementById('quizGrid').children.length, 10);
+  document.getElementById('historyList').children[0].children[1].listeners.click();
+  assert.equal(document.getElementById('resultScore').textContent, '6/6');
+  assert.equal(document.getElementById('answerReview').children.length, 7);
+  assert.equal(document.getElementById('timeBreakdown').children.length, 7);
+  document.getElementById('returnHome').listeners.click();
   document.getElementById('studentName').value = 'Student';
   await document.getElementById('quizGrid').children[0].listeners.click();
   assert.equal(document.getElementById('test').hidden, false);
-  assert.equal(document.getElementById('statusGrid').children.length, 7);
+  assert.equal(document.getElementById('statusGrid').children.length, 16);
   document.getElementById('flagButton').listeners.click();
   assert.equal(document.getElementById('flagButton').getAttribute('aria-pressed'), 'true');
   let prevented = false;
@@ -91,16 +106,23 @@ test('the page renders ten quiz choices and always applies strict mode', async (
   await document.getElementById('quizGrid').children[1].listeners.click();
   const secondQuiz = window.QUIZZES[1];
   for (const question of secondQuiz.questions) {
+    if (question.skill === 'Listening') {
+      document.getElementById('playListening').listeners.click();
+      assert.equal(spokenText, question.audio === 'extra' ? secondQuiz.listeningExtra : secondQuiz.listening);
+    }
     document.getElementById('options').children[question.answer].children[0].listeners.change();
     document.getElementById('nextButton').listeners.click();
   }
   assert.equal(document.getElementById('repeatArea').hidden, false);
-  await document.getElementById('recordRepeat').listeners.click();
-  await document.getElementById('recordRepeat').listeners.click();
-  document.getElementById('nextButton').listeners.click();
-  assert.equal(document.getElementById('resultScore').textContent, '6/6');
-  assert.equal(document.getElementById('resultDetails').children[2].children[0].textContent, 'Done');
-  assert.equal(document.getElementById('timeBreakdown').children.length, 7);
+  for (const type of ['Repeat', 'Read aloud', 'Short answer', 'Free speech']) {
+    assert.ok(document.getElementById('testHeading').textContent.includes(type));
+    await document.getElementById('recordRepeat').listeners.click();
+    await document.getElementById('recordRepeat').listeners.click();
+    document.getElementById('nextButton').listeners.click();
+  }
+  assert.equal(document.getElementById('resultScore').textContent, '12/12');
+  assert.equal(document.getElementById('resultDetails').children[2].children[0].textContent, '4/4');
+  assert.equal(document.getElementById('timeBreakdown').children.length, 16);
   assert.equal(document.getElementById('strengthChart').children.length, 5);
   assert.equal(document.getElementById('percentileEstimate').textContent, 'N/A');
 });
@@ -169,5 +191,32 @@ test('repeat audio is transcribed before whole-quiz feedback is generated', asyn
     assert.equal(result.status, 200);
     assert.equal(data.transcript, 'The workshop starts tomorrow.');
     assert.equal(urls.length, 2);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test('four speaking recordings reach feedback with their own task labels', async () => {
+  const originalFetch = globalThis.fetch;
+  let transcribed = 0;
+  globalThis.fetch = async (url, options) => {
+    if (url.endsWith('/audio/transcriptions')) {
+      transcribed++;
+      return new Response(JSON.stringify({ text: `Spoken response ${transcribed}` }), { status: 200 });
+    }
+    const body = JSON.parse(options.body);
+    const speaking = JSON.parse(body.input[1].content).speaking;
+    assert.deepEqual(speaking.map(task => task.type), ['Repeat', 'Read aloud', 'Short answer', 'Free speech']);
+    assert.deepEqual(speaking.map(task => task.transcript), ['Spoken response 1', 'Spoken response 2', 'Spoken response 3', 'Spoken response 4']);
+    return new Response(JSON.stringify({ output_text: JSON.stringify({ summary: 'Good work.', focusAreas: 'Review listening.', nextSteps: 'Practice again.', repeatFeedback: 'All four recordings were received.' }) }), { status: 200 });
+  };
+  try {
+    const form = makeForm();
+    form.set('speaking', JSON.stringify(['Repeat', 'Read aloud', 'Short answer', 'Free speech'].map(type => ({ type, prompt: 'Speak.', phrase: type === 'Repeat' ? 'Repeat me.' : '' }))));
+    for (let index = 0; index < 4; index++) form.set(`audio${index}`, new File(['voice'], `speaking-${index}.webm`, { type: 'audio/webm' }));
+    const request = new Request('https://worker.example/feedback', { method: 'POST', headers: { Origin: 'https://ik3rdev.github.io' }, body: form });
+    const result = await worker.fetch(request, { OPENAI_API_KEY: 'test-key', CLASS_ACCESS_CODE: 'class-secret' });
+    const data = await result.json();
+    assert.equal(result.status, 200);
+    assert.equal(transcribed, 4);
+    assert.deepEqual(data.transcripts, ['Spoken response 1', 'Spoken response 2', 'Spoken response 3', 'Spoken response 4']);
   } finally { globalThis.fetch = originalFetch; }
 });

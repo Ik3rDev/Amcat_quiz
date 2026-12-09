@@ -3,7 +3,7 @@
   const $ = id => document.getElementById(id);
   const QUIZZES = window.QUIZZES;
   const STORAGE_KEY = 'amcat-practice-ten-quizzes-v1';
-  const DURATION_MS = 12 * 60 * 1000;
+  const DURATION_MS = 16 * 60 * 1000;
   const endpoint = String(window.AMCAT_AI_ENDPOINT || '').trim().replace(/\/$/, '');
   const store = (() => { try { localStorage.setItem('__amcat_check', '1'); localStorage.removeItem('__amcat_check'); return localStorage; } catch { return null; } })();
   const saved = (() => { try { return JSON.parse(store?.getItem(STORAGE_KEY) || '{}'); } catch { return {}; } })();
@@ -14,6 +14,7 @@
   let stream = null;
   let chunks = [];
   let recordingBlob = null;
+  let recordings = new Map();
   let recordingUrl = null;
   let recordingAttemptId = null;
   let autoStopId = null;
@@ -27,7 +28,9 @@
   function persist() { try { store?.setItem(STORAGE_KEY, JSON.stringify({ attempts, active })); } catch {} }
   function screen(name) { for (const id of ['home', 'test', 'result']) $(id).classList.toggle('hidden', id !== name); document.body.classList.toggle('taking-test', name === 'test'); }
   function quizFor(id) { return QUIZZES.find(q => q.id === id); }
-  function totalSteps(quiz) { return quiz.questions.length + 1; }
+  function totalSteps(quiz) { return quiz.questions.length + quiz.speaking.length; }
+  function resultQuestions(result, quiz) { return quiz.questions.slice(0, Number.isInteger(result.total) ? result.total : quiz.questions.length); }
+  function resultSpeaking(result, quiz) { return Array.isArray(result.speakingDone) ? quiz.speaking.slice(0, result.speakingDone.length) : quiz.speaking.slice(0, 1); }
 
   function renderHome() {
     screen('home');
@@ -74,13 +77,14 @@
       permissionStream.getTracks().forEach(track => track.stop());
     } catch {
       starting = false;
-      $('homeMessage').textContent = 'Microphone access is required for the repeat task. Allow access in your browser and try again.'; return;
+      $('homeMessage').textContent = 'Microphone access is required for the speaking tasks. Allow access in your browser and try again.'; return;
     }
     const quiz = quizFor(quizId);
     if (!quiz) { starting = false; return; }
     window.speechSynthesis.cancel();
     cleanupRecording();
-    active = { quizId, name, index: 0, answers: Array(quiz.questions.length).fill(null), flags: Array(totalSteps(quiz)).fill(false), timings: Array(totalSteps(quiz)).fill(0), stepStartedAt: Date.now(), repeatDone: false, startedAt: Date.now(), endsAt: Date.now() + DURATION_MS };
+    recordings = new Map();
+    active = { quizId, name, index: 0, answers: Array(quiz.questions.length).fill(null), flags: Array(totalSteps(quiz)).fill(false), timings: Array(totalSteps(quiz)).fill(0), stepStartedAt: Date.now(), speakingDone: Array(quiz.speaking.length).fill(false), startedAt: Date.now(), endsAt: Date.now() + DURATION_MS };
     lowTimeAnnounced = false;
     $('timerAlert').textContent = '';
     $('sidebarToggle').setAttribute('aria-expanded', 'true');
@@ -96,29 +100,33 @@
   function renderStep() {
     if (!active) return;
     const quiz = quizFor(active.quizId);
-    const isRepeat = active.index === quiz.questions.length;
+    const isSpeaking = active.index >= quiz.questions.length;
+    const speakingIndex = active.index - quiz.questions.length;
+    const task = isSpeaking ? quiz.speaking[speakingIndex] : null;
     screen('test');
     window.speechSynthesis?.cancel();
     $('testLabel').textContent = `Quiz #${quiz.id} · ${quiz.level}`;
-    $('testHeading').textContent = isRepeat ? 'Repeat · English Comprehension' : `${quiz.questions[active.index].skill} · English Comprehension`;
-    $('questionMeta').textContent = `${isRepeat ? 'Repeat' : quiz.questions[active.index].skill} · ${active.index + 1} of ${totalSteps(quiz)}`;
+    $('testHeading').textContent = isSpeaking ? `${task.type} · Spoken English` : `${quiz.questions[active.index].skill} · English Comprehension`;
+    $('questionMeta').textContent = `${isSpeaking ? task.type : quiz.questions[active.index].skill} · ${active.index + 1} of ${totalSteps(quiz)}`;
     $('sectionProgressLabel').textContent = `Question ${active.index + 1} of ${totalSteps(quiz)}`;
     $('progressTrack').setAttribute('aria-valuemax', String(totalSteps(quiz)));
     $('progressTrack').setAttribute('aria-valuenow', String(active.index + 1));
     $('progressFill').style.width = `${(active.index + 1) / totalSteps(quiz) * 100}%`;
-    $('objectiveArea').classList.toggle('hidden', isRepeat);
-    $('repeatArea').classList.toggle('hidden', !isRepeat);
-    $('nextButton').textContent = isRepeat ? 'Submit Test →' : 'Save & Next →';
+    $('objectiveArea').classList.toggle('hidden', isSpeaking);
+    $('repeatArea').classList.toggle('hidden', !isSpeaking);
+    $('nextButton').textContent = active.index === totalSteps(quiz) - 1 ? 'Submit Test →' : 'Save & Next →';
     $('flagButton').setAttribute('aria-pressed', String(!!active.flags?.[active.index]));
     renderStatuses();
     const passage = $('readingPassage'); passage.classList.add('hidden');
-    if (isRepeat) {
-      $('questionPrompt').textContent = 'Repeat the sentence you hear.';
-      $('repeatTranscript').textContent = `Original sentence: ${quiz.repeat}`;
-      $('repeatTranscript').classList.toggle('hidden', !active.repeatDone);
-      $('nextButton').disabled = !active.repeatDone || recorder?.state === 'recording';
-      $('clearResponse').disabled = !active.repeatDone;
-      $('recordStatus').textContent = active.repeatDone ? 'Recording complete. You can play it back or record again.' : 'Record a short response to continue.';
+    if (isSpeaking) {
+      $('questionPrompt').textContent = task.prompt;
+      $('speakingInstruction').textContent = task.type === 'Free speech' ? 'Speak for up to 60 seconds. Give a clear answer with a reason or example.' : task.type === 'Short answer' ? 'Answer aloud in a complete sentence.' : task.type === 'Read aloud' ? 'Read the sentence displayed below, then record yourself.' : 'Listen to the sentence, then record yourself repeating it.';
+      $('playRepeat').classList.toggle('hidden', task.type !== 'Repeat');
+      $('repeatTranscript').textContent = task.type === 'Repeat' ? `Original sentence: ${task.phrase}` : task.type === 'Read aloud' ? task.phrase : '';
+      $('repeatTranscript').classList.toggle('hidden', !task.phrase || task.type === 'Repeat' && !active.speakingDone[speakingIndex]);
+      $('nextButton').disabled = !active.speakingDone[speakingIndex] || recorder?.state === 'recording';
+      $('clearResponse').disabled = !active.speakingDone[speakingIndex];
+      $('recordStatus').textContent = active.speakingDone[speakingIndex] ? 'Recording complete. You can play it back or record again.' : 'Record a short response to continue.';
       showPlayback();
       return;
     }
@@ -144,10 +152,10 @@
     if (!active) return;
     const quiz = quizFor(active.quizId), root = $('statusGrid');
     root.replaceChildren();
-    const answered = active.answers.filter(value => value !== null).length + Number(active.repeatDone);
+    const answered = active.answers.filter(value => value !== null).length + active.speakingDone.filter(Boolean).length;
     $('sidebarSummary').textContent = `${answered} answered · ${totalSteps(quiz) - answered} remaining`;
     for (let index = 0; index < totalSteps(quiz); index++) {
-      const done = index === quiz.questions.length ? active.repeatDone : active.answers[index] !== null;
+      const done = index >= quiz.questions.length ? active.speakingDone[index - quiz.questions.length] : active.answers[index] !== null;
       const state = index === active.index ? 'current' : done ? 'answered' : 'unanswered';
       const chip = document.createElement('span');
       chip.className = `status-chip ${state}${active.flags?.[index] ? ' flagged' : ''}`;
@@ -204,14 +212,24 @@
         if (recordingUrl) URL.revokeObjectURL(recordingUrl);
         recordingBlob = blob.size ? blob : null;
         recordingUrl = recordingBlob ? URL.createObjectURL(recordingBlob) : null;
-        if (active) { active.repeatDone = !!recordingBlob; persist(); $('recordStatus').textContent = active.repeatDone ? 'Recording complete. Play it back or record again.' : 'No audio was captured. Try again.'; $('repeatTranscript').classList.toggle('hidden', !active.repeatDone); $('nextButton').disabled = !active.repeatDone; $('clearResponse').disabled = !active.repeatDone; renderStatuses(); showPlayback(); }
+        if (active) {
+          const speakingIndex = active.index - quizFor(active.quizId).questions.length;
+          active.speakingDone[speakingIndex] = !!recordingBlob;
+          persist();
+          $('recordStatus').textContent = recordingBlob ? 'Recording complete. Play it back or record again.' : 'No audio was captured. Try again.';
+          if (speakingIndex === 0) $('repeatTranscript').classList.toggle('hidden', !recordingBlob);
+          $('nextButton').disabled = !recordingBlob;
+          $('clearResponse').disabled = !recordingBlob;
+          renderStatuses(); showPlayback();
+        }
       };
       recorder.start();
-      $('recordStatus').textContent = 'Recording… speak clearly. Maximum: 25 seconds.';
+      const task = quizFor(active.quizId).speaking[active.index - quizFor(active.quizId).questions.length];
+      $('recordStatus').textContent = `Recording… speak clearly. Maximum: ${task.maxSeconds} seconds.`;
       $('nextButton').disabled = true;
       $('clearResponse').disabled = true;
       showPlayback();
-      autoStopId = setTimeout(() => { if (recorder?.state === 'recording') recorder.stop(); }, 25000);
+      autoStopId = setTimeout(() => { if (recorder?.state === 'recording') recorder.stop(); }, task.maxSeconds * 1000);
     } catch {
       stream?.getTracks().forEach(track => track.stop()); stream = null;
       $('recordStatus').textContent = 'Could not start recording. Check microphone permission and try again.';
@@ -239,8 +257,10 @@
     timings[completed.index] = (timings[completed.index] || 0) + Math.max(0, Date.now() - (completed.stepStartedAt || Date.now()));
     if (recorder?.state === 'recording') { recorder.onstop = null; recorder.stop(); stream?.getTracks().forEach(track => track.stop()); stream = null; }
     const score = completed.answers.reduce((total, answer, index) => total + Number(answer === quiz.questions[index].answer), 0);
-    const result = { id: Date.now(), quizId: quiz.id, name: completed.name, answers: completed.answers, flags: completed.flags || [], timings, repeatDone: completed.repeatDone && !!recordingBlob, score, total: quiz.questions.length, reason, finishedAt: Date.now(), ai: null };
-    recordingAttemptId = result.repeatDone ? result.id : null;
+    if (completed.index >= quiz.questions.length && recordingBlob) recordings.set(completed.index - quiz.questions.length, recordingBlob);
+    const speakingDone = completed.speakingDone.map((done, index) => done && recordings.has(index));
+    const result = { id: Date.now(), quizId: quiz.id, name: completed.name, answers: completed.answers, flags: completed.flags || [], timings, speakingDone, repeatDone: speakingDone[0], score, total: quiz.questions.length, reason, finishedAt: Date.now(), ai: null };
+    recordingAttemptId = speakingDone.some(Boolean) ? result.id : null;
     attempts.unshift(result); attempts = attempts.slice(0, 40);
     active = null; persist();
     showResult(result);
@@ -263,21 +283,23 @@
     $('percentileEstimate').textContent = 'N/A';
     const times = $('timeBreakdown'); times.replaceChildren();
     const durations = Array.isArray(result.timings) ? result.timings : [];
-    for (let index = 0; index < totalSteps(quiz); index++) {
+    const questions = resultQuestions(result, quiz);
+    const tasks = resultSpeaking(result, quiz);
+    for (let index = 0; index < questions.length + tasks.length; index++) {
       const row = document.createElement('div'); row.className = 'time-row';
-      const label = document.createElement('span'); label.textContent = `${index === quiz.questions.length ? 'Repeat' : `Question ${index + 1} · ${quiz.questions[index].skill}`}`;
+      const label = document.createElement('span'); label.textContent = index >= questions.length ? tasks[index - questions.length].type : `Question ${index + 1} · ${questions[index].skill}`;
       const value = document.createElement('strong'); value.textContent = durations[index] ? formatTime(durations[index]) : '—';
       row.append(label, value); times.append(row);
     }
     const chart = $('strengthChart'); chart.replaceChildren();
-    for (const skill of ['Grammar', 'Vocabulary', 'Reading', 'Listening', 'Repeat']) {
-      const indices = quiz.questions.map((question, index) => question.skill === skill ? index : -1).filter(index => index >= 0);
-      const total = skill === 'Repeat' ? 1 : indices.length;
-      const correct = skill === 'Repeat' ? Number(result.repeatDone) : indices.filter(index => result.answers[index] === quiz.questions[index].answer).length;
+    for (const skill of ['Grammar', 'Vocabulary', 'Reading', 'Listening', 'Speaking']) {
+      const indices = questions.map((question, index) => question.skill === skill ? index : -1).filter(index => index >= 0);
+      const total = skill === 'Speaking' ? tasks.length : indices.length;
+      const correct = skill === 'Speaking' ? (result.speakingDone || [result.repeatDone]).filter(Boolean).length : indices.filter(index => result.answers[index] === questions[index].answer).length;
       const row = document.createElement('div'); row.className = 'strength-row';
-      const name = document.createElement('span'); name.textContent = skill;
+      const name = document.createElement('span'); name.textContent = skill === 'Speaking' ? 'Speaking recorded' : skill;
       const track = document.createElement('div'); track.className = 'strength-track'; track.setAttribute('aria-hidden', 'true');
-      const fill = document.createElement('div'); fill.className = 'strength-fill'; fill.style.width = `${correct / total * 100}%`; track.append(fill);
+      const fill = document.createElement('div'); fill.className = 'strength-fill'; fill.style.width = `${total ? correct / total * 100 : 0}%`; track.append(fill);
       const value = document.createElement('strong'); value.textContent = `${correct}/${total}`;
       row.append(name, track, value); chart.append(row);
     }
@@ -286,10 +308,10 @@
   function makeAdvice(result, quiz) {
     if (result.reason === 'rule') return 'Strict mode ended this attempt after a rule violation. Review the answers you completed, then try again when ready.';
     const skills = ['Grammar', 'Vocabulary', 'Reading', 'Listening'];
-    const counts = skills.map(skill => ({ skill, wrong: quiz.questions.reduce((n, q, i) => n + Number(q.skill === skill && result.answers[i] !== q.answer), 0) }));
+    const counts = skills.map(skill => ({ skill, wrong: resultQuestions(result, quiz).reduce((n, q, i) => n + Number(q.skill === skill && result.answers[i] !== q.answer), 0) }));
     counts.sort((a, b) => b.wrong - a.wrong);
     const focus = counts[0];
-    if (!focus.wrong) return 'Excellent work across every objective section. Keep practicing your repeat task and aim for a clear, natural rhythm.';
+    if (!focus.wrong) return 'Excellent work across every objective section. Keep practicing the four speaking tasks and aim for clear, complete answers.';
     const tips = { Grammar: 'review the grammar patterns in the questions you missed and write one new example for each rule', Vocabulary: 'use the missed words in your own sentences and review them tomorrow', Reading: 'read the question first, then locate the exact evidence in the passage', Listening: 'listen for the key detail, such as a time, reason, or change, before choosing an answer' };
     return `Your main focus is ${focus.skill.toLowerCase()}: ${tips[focus.skill]}.`;
   }
@@ -298,19 +320,21 @@
     lastRecord = result;
     const quiz = quizFor(result.quizId);
     if (!quiz) return;
+    const questions = resultQuestions(result, quiz);
     screen('result');
     $('resultHeading').textContent = `Quiz #${quiz.id} · ${result.name}`;
     $('resultSubtitle').textContent = `${quiz.level} · ${new Date(result.finishedAt).toLocaleString('en-US')} · ${result.reason === 'rule' ? 'Disqualified' : result.reason === 'time' ? 'Time expired' : 'Completed'}`;
     $('resultScore').textContent = `${result.score}/${result.total}`;
     const details = $('resultDetails'); details.replaceChildren();
     addDetail(details, `${result.score}/${result.total}`, 'Objective score');
-    const listeningIndices = quiz.questions.map((q, i) => q.skill === 'Listening' ? i : -1).filter(i => i >= 0);
-    addDetail(details, `${listeningIndices.filter(i => result.answers[i] === quiz.questions[i].answer).length}/${listeningIndices.length}`, 'Listening score');
-    addDetail(details, result.repeatDone ? 'Done' : 'Missing', 'Repeat task');
+    const listeningIndices = questions.map((q, i) => q.skill === 'Listening' ? i : -1).filter(i => i >= 0);
+    addDetail(details, `${listeningIndices.filter(i => result.answers[i] === questions[i].answer).length}/${listeningIndices.length}`, 'Listening score');
+    const speakingDone = result.speakingDone || [result.repeatDone];
+    addDetail(details, `${speakingDone.filter(Boolean).length}/${speakingDone.length}`, 'Speaking recordings');
     $('resultAdvice').textContent = makeAdvice(result, quiz);
     renderAnalytics(result, quiz);
     const review = $('answerReview'); review.replaceChildren();
-    quiz.questions.forEach((q, i) => {
+    questions.forEach((q, i) => {
       const detail = document.createElement('details'); detail.className = 'review-item';
       const summary = document.createElement('summary');
       const answer = result.answers[i];
@@ -318,10 +342,12 @@
       const p = document.createElement('p'); p.textContent = `${q.prompt} Your answer: ${answer === null ? 'Unanswered' : q.options[answer]}. Correct answer: ${q.options[q.answer]}. ${q.explanation}`;
       detail.append(summary, p); review.append(detail);
     });
-    const repeatReview = document.createElement('details'); repeatReview.className = 'review-item';
-    const repeatSummary = document.createElement('summary'); repeatSummary.textContent = `Repeat — ${result.repeatDone ? 'Recorded' : 'Not recorded'}${result.flags?.[quiz.questions.length] ? ' · Flagged' : ''}`;
-    const repeatText = document.createElement('p'); repeatText.textContent = `Original sentence: ${quiz.repeat}. A recording alone does not provide an automatic pronunciation score.`;
-    repeatReview.append(repeatSummary, repeatText); review.append(repeatReview);
+    resultSpeaking(result, quiz).forEach((task, index) => {
+      const detail = document.createElement('details'); detail.className = 'review-item';
+      const summary = document.createElement('summary'); summary.textContent = `${task.type} — ${speakingDone[index] ? 'Recorded' : 'Not recorded'}${result.flags?.[questions.length + index] ? ' · Flagged' : ''}`;
+      const note = document.createElement('p'); note.textContent = `${task.prompt}${task.phrase ? ` Original sentence: ${task.phrase}.` : ''} A recording alone does not provide an automatic pronunciation score.`;
+      detail.append(summary, note); review.append(detail);
+    });
     const showAi = !!endpoint && result.reason !== 'rule';
     $('aiSection').classList.toggle('hidden', !showAi);
     $('aiMessage').textContent = '';
@@ -335,7 +361,14 @@
     for (const [label, value] of [['Summary', ai.summary], ['Focus areas', ai.focusAreas], ['Next steps', ai.nextSteps], ['Repeat feedback', ai.repeatFeedback]]) {
       const box = document.createElement('div'); const strong = document.createElement('strong'); strong.textContent = label; const text = document.createElement('span'); text.textContent = value || 'No audio was available for analysis.'; box.append(strong, text); root.append(box);
     }
-    if (ai.transcript) { const box = document.createElement('div'); const strong = document.createElement('strong'); strong.textContent = 'Your recorded words'; const text = document.createElement('span'); text.textContent = ai.transcript; box.append(strong, text); root.append(box); }
+    const transcripts = Array.isArray(ai.transcripts) ? ai.transcripts : [ai.transcript];
+    transcripts.forEach((transcript, index) => {
+      if (!transcript) return;
+      const box = document.createElement('div');
+      const strong = document.createElement('strong'); strong.textContent = `${['Repeat', 'Read aloud', 'Short answer', 'Free speech'][index] || 'Speaking'}: your recorded words`;
+      const words = document.createElement('span'); words.textContent = transcript;
+      box.append(strong, words); root.append(box);
+    });
   }
 
   async function requestAi() {
@@ -351,8 +384,11 @@
     form.set('score', String(lastRecord.score));
     form.set('total', String(lastRecord.total));
     form.set('repeatPhrase', quiz.repeat);
-    form.set('answers', JSON.stringify(quiz.questions.map((q, i) => ({ skill: q.skill, question: q.prompt, selected: lastRecord.answers[i] === null ? 'Unanswered' : q.options[lastRecord.answers[i]], correct: q.options[q.answer], explanation: q.explanation }))));
-    if (recordingBlob && lastRecord.repeatDone && lastRecord.id === recordingAttemptId) form.set('audio', recordingBlob, recordingBlob.type.includes('mp4') ? 'repeat.mp4' : 'repeat.webm');
+    form.set('answers', JSON.stringify(resultQuestions(lastRecord, quiz).map((q, i) => ({ skill: q.skill, question: q.prompt, selected: lastRecord.answers[i] === null ? 'Unanswered' : q.options[lastRecord.answers[i]], correct: q.options[q.answer], explanation: q.explanation }))));
+    form.set('speaking', JSON.stringify(resultSpeaking(lastRecord, quiz).map(task => ({ type: task.type, prompt: task.prompt, phrase: task.phrase }))));
+    if (lastRecord.id === recordingAttemptId) {
+      for (const [index, blob] of recordings) form.set(`audio${index}`, blob, blob.type.includes('mp4') ? `speaking-${index}.mp4` : `speaking-${index}.webm`);
+    }
     try {
       const response = await fetch(`${endpoint}/feedback`, { method: 'POST', body: form });
       const data = await response.json();
@@ -364,8 +400,8 @@
     finally { button.disabled = false; }
   }
 
-  $('playListening').addEventListener('click', () => { if (active) say(quizFor(active.quizId).listening); });
-  $('playRepeat').addEventListener('click', () => { if (active) say(quizFor(active.quizId).repeat); });
+  $('playListening').addEventListener('click', () => { if (active) { const quiz = quizFor(active.quizId); say(quiz.questions[active.index].audio === 'extra' ? quiz.listeningExtra : quiz.listening); } });
+  $('playRepeat').addEventListener('click', () => { if (active) say(quizFor(active.quizId).speaking[active.index - quizFor(active.quizId).questions.length].phrase); });
   $('recordRepeat').addEventListener('click', toggleRecording);
   $('flagButton').addEventListener('click', () => {
     if (!active) return;
@@ -383,14 +419,23 @@
   $('clearResponse').addEventListener('click', () => {
     if (!active || recorder?.state === 'recording') return;
     const quiz = quizFor(active.quizId);
-    if (active.index === quiz.questions.length) { cleanupRecording(); active.repeatDone = false; }
+    if (active.index >= quiz.questions.length) { cleanupRecording(); active.speakingDone[active.index - quiz.questions.length] = false; }
     else active.answers[active.index] = null;
     persist(); renderStep();
   });
   $('nextButton').addEventListener('click', () => {
     if (!active || recorder?.state === 'recording') return;
     const quiz = quizFor(active.quizId);
-    if (active.index === quiz.questions.length) { if (active.repeatDone) finishQuiz('complete'); return; }
+    if (active.index >= quiz.questions.length) {
+      const speakingIndex = active.index - quiz.questions.length;
+      if (!active.speakingDone[speakingIndex] || !recordingBlob) return;
+      if (active.index === totalSteps(quiz) - 1) { finishQuiz('complete'); return; }
+      recordings.set(speakingIndex, recordingBlob);
+      active.timings[active.index] += Math.max(0, Date.now() - active.stepStartedAt);
+      cleanupRecording();
+      active.index++; active.stepStartedAt = Date.now(); persist(); renderStep();
+      return;
+    }
     if (active.answers[active.index] === null) return;
     active.timings[active.index] += Math.max(0, Date.now() - active.stepStartedAt);
     active.index++; active.stepStartedAt = Date.now(); persist(); renderStep();
